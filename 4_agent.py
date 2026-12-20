@@ -1,52 +1,135 @@
-from langchain_openai import ChatOpenAI
-from langchain_core.tools import tool
-import requests
-from langchain_community.tools import DuckDuckGoSearchRun
-from langchain.agents import create_react_agent, AgentExecutor
-from langchain import hub
-from dotenv import load_dotenv
 
+import os
+import json
+import requests
+
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
+from langchain_core.tools import tool
+from langchain_core.prompts import PromptTemplate
+from langchain_community.tools import DuckDuckGoSearchRun
+from langchain_classic.agents import create_react_agent, AgentExecutor
+
+# Load environment variables
 load_dotenv()
+
+# -------------------------------
+# 1. DuckDuckGo Search Tool
+# -------------------------------
 
 search_tool = DuckDuckGoSearchRun()
 
+
+# -------------------------------
+# 2. Weather Tool
+# -------------------------------
+
 @tool
 def get_weather_data(city: str) -> str:
-  """
-  This function fetches the current weather data for a given city
-  """
-  url = f'https://api.weatherstack.com/current?access_key=f07d9636974c4120025fadf60678771b&query={city}'
+    """Get current weather information for a given city."""
 
-  response = requests.get(url)
+    api_key = os.getenv("WEATHERSTACK_API_KEY")
 
-  return response.json()
+    if not api_key:
+        return "Weatherstack API key is missing."
 
-llm = ChatOpenAI()
+    url = "https://api.weatherstack.com/current"
 
-# Step 2: Pull the ReAct prompt from LangChain Hub
-prompt = hub.pull("hwchase17/react")  # pulls the standard ReAct agent prompt
+    params = {
+        "access_key": api_key,
+        "query": city
+    }
 
-# Step 3: Create the ReAct agent manually with the pulled prompt
+    try:
+        response = requests.get(url, params=params, timeout=15)
+        response.raise_for_status()
+
+        data = response.json()
+
+        if "error" in data:
+            return json.dumps(data["error"])
+
+        return json.dumps(data, indent=2)
+
+    except requests.RequestException as e:
+        return f"Weather API request failed: {e}"
+
+
+# -------------------------------
+# 3. Initialize Groq LLM
+# -------------------------------
+
+llm = ChatGroq(
+    model="openai/gpt-oss-120b",
+    temperature=0
+)
+
+
+# -------------------------------
+# 4. Define ReAct Prompt Locally
+# -------------------------------
+
+template = """Answer the following questions as best you can.
+
+You have access to the following tools:
+
+{tools}
+
+Use the following format:
+
+Question: the input question
+Thought: think about what to do
+Action: the action to take, should be one of [{tool_names}]
+Action Input: the input to the action
+Observation: the result of the action
+... (this Thought/Action/Action Input/Observation can repeat)
+Thought: I now know the final answer
+Final Answer: the final answer
+
+Begin!
+
+Question: {input}
+Thought:{agent_scratchpad}"""
+
+prompt = PromptTemplate.from_template(template)
+
+
+# -------------------------------
+# 5. Create ReAct Agent
+# -------------------------------
+
+tools = [
+    search_tool,
+    get_weather_data
+]
+
 agent = create_react_agent(
     llm=llm,
-    tools=[search_tool, get_weather_data],
+    tools=tools,
     prompt=prompt
 )
 
-# Step 4: Wrap it with AgentExecutor
+
+# -------------------------------
+# 6. Create Agent Executor
+# -------------------------------
+
 agent_executor = AgentExecutor(
     agent=agent,
-    tools=[search_tool, get_weather_data],
+    tools=tools,
     verbose=True,
-    max_iterations=5
+    max_iterations=5,
+    handle_parsing_errors=True
 )
 
-# What is the release date of Dhadak 2?
-# What is the current temp of gurgaon
-# Identify the birthplace city of Kalpana Chawla (search) and give its current temperature.
 
-# Step 5: Invoke
-response = agent_executor.invoke({"input": "What is the current temp of gurgaon"})
-print(response)
+# -------------------------------
+# 7. Invoke Agent
+# -------------------------------
 
-print(response['output'])
+response = agent_executor.invoke({
+    "input": "What is the current temperature of Gurgaon?"
+})
+
+print("\nFinal Response:")
+print(response["output"])
